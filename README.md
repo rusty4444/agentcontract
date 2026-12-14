@@ -138,7 +138,7 @@ def before_tool_call(tool_name, **kwargs):
 | `deny_paths` | `[string]` | `[]` | Always denied filesystem paths (globs supported) |
 | `allow_network` | bool | `true` | Whether this agent may make outbound network calls |
 | `max_cost_per_action_cents` | `int | null` | `null` | Cap per-action cost in USD cents |
-| `require_approval` | `[string]` | `[]` | Tool names that need phase gate / sign-off |
+| `require_approval` | `[string]` | `[]` | Tool names that need phase gate / sign-off. Approval only applies once every other rule passes; a denied path, network ban or cost cap still blocks the call |
 | `max_iterations` | `int | null` | `null` | Cap recursive loop depth |
 
 ---
