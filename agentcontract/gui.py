@@ -112,6 +112,24 @@ def save_contract_payload(payload: dict[str, Any], destination: str | None = Non
     return {"ok": True, "path": str(dest), "contract": validation["contract"]}
 
 
+_LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
+
+
+def _host_is_local(host_header: str, bound_host: Any) -> bool:
+    """Return True when a Host header names this machine (loopback or the bind address)."""
+    host = host_header.strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        name = host[1:].split("]", 1)[0]
+    else:
+        name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    allowed = set(_LOOPBACK_NAMES)
+    if isinstance(bound_host, str) and bound_host not in ("", "0.0.0.0", "::"):
+        allowed.add(bound_host.lower())
+    return name in allowed
+
+
 class AgentContractGUIHandler(BaseHTTPRequestHandler):
     """HTTP request handler for the local GUI app."""
 
@@ -161,6 +179,13 @@ class AgentContractGUIHandler(BaseHTTPRequestHandler):
         return
 
     def _origin_allowed(self) -> bool:
+        # Reject requests whose Host is not this machine.  Without this, a web
+        # page on another domain that resolves to 127.0.0.1 (DNS rebinding)
+        # sends a matching Host and Origin and can save contract files.
+        address = self.server.server_address
+        bound_host = address[0] if isinstance(address, tuple) else None
+        if not _host_is_local(self.headers.get("Host", ""), bound_host):
+            return False
         origin = self.headers.get("Origin")
         if not origin:
             return True

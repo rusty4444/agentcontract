@@ -6,6 +6,7 @@ Core schema and execution-gate engine.
 
 from __future__ import annotations
 
+import posixpath
 from enum import Enum
 from typing import Any
 
@@ -146,12 +147,13 @@ def gate(
 
     Returns a :class:`GateResult` with a single authoritative decision:
 
-    1. ``require_approval=True`` in the contract, tool matches → ``require_approval``
-    2. ``deny_tools`` matches → ``block``
-    3. ``allow_tools`` is set and tool **not** in it → ``block``
-    4. Any touched path matches ``deny_paths`` → ``block``
-    5. Network required but ``allow_network=False`` → ``block``
-    6. Cost exceeds cap → ``block``
+    1. ``deny_tools`` matches → ``block``
+    2. ``allow_tools`` is set and tool **not** in it → ``block``
+    3. Any touched path matches ``deny_paths`` or misses ``allow_paths``
+       (after ``.`` and ``..`` are resolved) → ``block``
+    4. Network required but ``allow_network=False`` → ``block``
+    5. Cost exceeds cap → ``block``
+    6. No violations and the tool is in ``require_approval`` → ``require_approval``
     7. Otherwise → ``allow``
 
     Raises :class:`GateError` if the pre-condition checks fail
@@ -247,14 +249,14 @@ def gate(
     # Only fire require_approval when the tool passed all hard-denies;
     # a tool that is in deny_tools or not in allow_tools is a hard BLOCK
     # regardless of any require_approval listing.
-    approval_violations_present = any(
-        v.field in ("deny_tools", "allow_tools") for v in violations
-    )
+    # Every check above is a hard limit: a denied path, a network ban or a
+    # cost cap must still block a tool that is also listed in
+    # require_approval, otherwise a human approval would override the
+    # contract's own hard limits.
     if (
         require_approval
-        and not approval_violations_present
+        and not violations
         and context.tool_name in contract.require_approval
-        and not any(v.field == "require_approval" for v in violations)
     ):
         return GateResult(
             decision=GateDecision.REQUIRE_APPROVAL,
@@ -266,12 +268,12 @@ def gate(
         return GateResult(
             decision=GateDecision.BLOCK,
             violations=violations,
-            metadata={"contract": contract.agent_id},
+            metadata={"tool": context.tool_name, "contract": contract.agent_id},
         )
 
     return GateResult(
         decision=GateDecision.ALLOW,
-        metadata={"contract": contract.agent_id},
+        metadata={"tool": context.tool_name, "contract": contract.agent_id},
     )
 
 
@@ -279,7 +281,13 @@ def gate(
 
 
 def _path_matches(path: str, pattern: str) -> bool:
-    """Return True if *path* matches *pattern*, which can be a glob string."""
+    """Return True if *path* matches *pattern*, which can be a glob string.
+
+    ``..`` and ``.`` segments in *path* are resolved first, so a path such as
+    ``/tmp/../etc/shadow`` is matched as ``/etc/shadow`` and cannot slip past
+    a deny pattern or into an allow pattern.
+    """
+    path = _normalise_path(path)
     # Exact match
     if path == pattern:
         return True
@@ -289,6 +297,19 @@ def _path_matches(path: str, pattern: str) -> bool:
     # Glob
     import fnmatch
     return fnmatch.fnmatch(path, pattern)
+
+
+def _normalise_path(path: str) -> str:
+    """Collapse ``.``, ``..`` and repeated separators without touching the disk."""
+    if not path:
+        return path
+    normalised = posixpath.normpath(path)
+    # normpath keeps a leading "//"; treat it as a single root.
+    if normalised.startswith("//"):
+        normalised = "/" + normalised.lstrip("/")
+    if path.endswith("/") and normalised != "/":
+        normalised += "/"
+    return normalised
 
 
 def contract_to_json_schema() -> dict[str, Any]:
